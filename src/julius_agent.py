@@ -478,7 +478,10 @@ def run_julius_agent(
         disabled=os.getenv("OPENAI_AGENTS_DISABLE_TRACING", "0") == "1",
     ):
         combined_context = _conversation_context(history, message)
-        if not _is_supported_specialist_request(combined_context):
+        if (
+            not _is_core_domain_request(combined_context)
+            and not _is_supported_specialist_request(combined_context)
+        ):
             return {
                 "reply": (
                     "I can coordinate mathematics and AI research briefs (including probability, algebra, geometry, "
@@ -532,6 +535,13 @@ def _serialize_conversation(conversation_history: Iterable[Dict[str, str]]) -> s
             continue
         lines.append(f"{role}: {content}")
     return "\n".join(lines)
+
+
+def _is_core_domain_request(text: str) -> bool:
+    """Recognize explicit mathematics, AI, or data science requests."""
+    return bool(
+        re.search(r"\b(?:math|maths|mathematics|mathematical|ai|data science)\b", text, re.IGNORECASE)
+    )
 
 
 def _is_supported_specialist_request(text: str) -> bool:
