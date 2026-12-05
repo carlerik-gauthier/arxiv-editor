@@ -127,7 +127,7 @@ I want to write a LindekIn post about research results in AI from 2026-05-25 to 
 
 I want to write a post for AI experienced practitioners about research results in AI from 2026-05-25 to 2026-05-29. For every topic, I want one representative paper and have the main results described ->
 
-II want to get two main topics in Generative AI from 2026-05-25 to 2026-05-29. For every topic, I want to have one representative paper and have the main results described. I plan to write a post on a mathematic specialized blog for graduate students -> OK
+I want to get two main topics in Generative AI from 2026-05-25 to 2026-05-29. For every topic, I want to have one representative paper and have the main results described. I plan to write a post on a mathematic specialized blog for graduate students -> OK
 
 
 ## Chatgpt prompt
@@ -156,4 +156,3 @@ Soit concis et précis
 "Abdoulaye est plein d'enthousiasme quand il parle de son domaine d'expertise. Bon orateur, il sait trouver les mots justes face à son auditoire. Il est toujours partant pour de nouvelles collaborations. Faire le lien entre le monde académique et le monde industriel le passione beaucoup."
 
 "JeanBaptiste est de nature très calme et réservée. Après plusieurs années au sein d'une grande entreprise, il sait comment transmettre les informations à des stakeholders du top management. Il aime bien coder et être à la pointe sur les sujets IA."
-

@@ -26,6 +26,29 @@ def test_supported_request_detection_handles_specialist_domains(monkeypatch):
     assert julius_agent._is_supported_specialist_request("Recent machine learning papers")
 
 
+@pytest.mark.parametrize("message", ["Mathematics papers", "Mathematical research", "AI papers", "Data Science papers"])
+def test_core_domain_request_detection(message):
+    assert julius_agent._is_core_domain_request(message)
+
+
+def test_core_domain_request_detection_uses_whole_words():
+    assert not julius_agent._is_core_domain_request("Research on chair design")
+
+
+def test_run_julius_agent_accepts_core_domain_without_specialist_match(monkeypatch):
+    monkeypatch.setattr(julius_agent, "_is_supported_specialist_request", lambda _: False)
+    monkeypatch.setattr(julius_agent, "build_julius_agent", lambda: object())
+    monkeypatch.setattr(
+        julius_agent.Runner,
+        "run_sync",
+        lambda *args, **kwargs: SimpleNamespace(final_output="Research brief", new_items=[]),
+    )
+
+    result = julius_agent.run_julius_agent("Recent AI papers")
+
+    assert result == {"reply": "Research brief", "tool_parameters": []}
+
+
 def test_family_helper_separates_mathematics_and_ai_agents():
     """Verify configured specialists map to their intended research families.
 
