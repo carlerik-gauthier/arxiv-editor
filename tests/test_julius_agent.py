@@ -1,4 +1,8 @@
-"""Unit tests for JuliusAgent's phase-six routing helpers."""
+"""Unit tests for JuliusAgent routing and editorial configuration."""
+
+from types import SimpleNamespace
+
+import pytest
 
 from src import julius_agent
 from src.field_family import FieldFamily, family_for_agent
@@ -67,6 +71,45 @@ def test_run_julius_agent_declines_out_of_scope_request(monkeypatch):
 
     assert "coordinate mathematics and AI research briefs" in result["reply"]
     assert result["tool_parameters"] == []
+
+
+@pytest.mark.parametrize(
+    "user_message",
+    [
+        "Summarize recent mathematics research.",
+        "Cover new results in math.",
+        "Cover new results in maths.",
+        "Summarize mathematical research.",
+        "Summarize recent AI research.",
+        "Cover recent data science work.",
+    ],
+)
+def test_core_domain_requests_reach_julius_without_fallback(monkeypatch, user_message):
+    """Explicit core domains reach the agent without the fallback classifier."""
+    agent = object()
+    calls = []
+
+    def run_sync(actual_agent, message, max_turns):
+        calls.append((actual_agent, message, max_turns))
+        return SimpleNamespace(final_output="Research brief", new_items=[])
+
+    def unexpected_fallback(_text):
+        pytest.fail("Explicit core domains should not require fallback classification")
+
+    monkeypatch.setattr(julius_agent, "build_julius_agent", lambda: agent)
+    monkeypatch.setattr(julius_agent.Runner, "run_sync", run_sync)
+    monkeypatch.setattr(julius_agent, "_is_supported_specialist_request", unexpected_fallback)
+
+    result = julius_agent.run_julius_agent(user_message)
+
+    assert result == {"reply": "Research brief", "tool_parameters": []}
+    assert calls == [(agent, user_message, julius_agent.DEFAULT_MAX_TURNS)]
+
+
+@pytest.mark.parametrize("user_message", ["Send an email.", "Find a chairman.", "Study biomathematics."])
+def test_core_domain_detection_requires_whole_words(user_message):
+    """Core-domain abbreviations inside unrelated words do not match."""
+    assert not julius_agent._is_core_domain_request(user_message)
 
 
 def test_julius_prompt_preserves_specialist_voices_with_requested_tone():

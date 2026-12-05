@@ -331,7 +331,10 @@ def run_julius_agent(
         disabled=os.getenv("OPENAI_AGENTS_DISABLE_TRACING", "0") == "1",
     ):
         combined_context = _conversation_context(history, message)
-        if not _is_supported_specialist_request(combined_context):
+        if (
+            not _is_core_domain_request(combined_context)
+            and not _is_supported_specialist_request(combined_context)
+        ):
             return {
                 "reply": (
                     "I can coordinate mathematics and AI research briefs (including probability, algebra, geometry, "
@@ -463,6 +466,12 @@ def _is_supported_specialist_request_with_llm(text: str) -> bool:
 
     content = (response.output_text or "").strip().casefold()
     return content == "yes"
+
+def _is_core_domain_request(text: str) -> bool:
+    """Recognize explicit mathematics, AI, or data science requests."""
+    return bool(
+        re.search(r"\b(?:math|maths|mathematics|mathematical|ai|data science)\b", text, re.IGNORECASE)
+    )
 
 @function_tool(name_override="allocate_topics_tool")
 def allocate_topics_tool(
