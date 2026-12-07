@@ -7,10 +7,12 @@ to fetch research papers with proper rate limiting and error handling.
 
 import logging
 import re
+import threading
 import time
 from io import BytesIO
 import tarfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 import gzip
 from pathlib import Path
 from typing import List, Optional
@@ -30,7 +32,7 @@ class ArxivFetcherError(Exception):
 
 
 class RateLimitError(ArxivFetcherError):
-    """Raised when rate limit is hit."""
+    """Raised when arXiv API throttling persists after bounded retries."""
 
     pass
 
@@ -59,6 +61,64 @@ class SourceExtractionError(ArxivFetcherError):
     pass
 
 
+def _retry_after_seconds(value: Optional[str]) -> float:
+    """Interpret a Retry-After delay in seconds or HTTP-date form."""
+    if not value:
+        return 0.0
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        try:
+            retry_at = parsedate_to_datetime(value)
+            if retry_at.tzinfo is None:
+                retry_at = retry_at.replace(tzinfo=timezone.utc)
+            return max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+
+
+class _RateLimitedArxivSession(requests.Session):
+    """Serialize API requests and retry HTTP 429 on the current page."""
+
+    _lock = threading.Lock()
+    _next_request_at = 0.0
+
+    def __init__(self, request_delay: float, max_retries: int, cooldown: float) -> None:
+        super().__init__()
+        self.request_delay = request_delay
+        self.max_retries = max_retries
+        self.cooldown = cooldown
+
+    def get(self, url: str, **kwargs: object) -> requests.Response:
+        kwargs.setdefault("timeout", 60)
+        # A single lock also prevents concurrent API connections in this process.
+        with self._lock:
+            for retry in range(self.max_retries + 1):
+                wait = max(0.0, type(self)._next_request_at - time.monotonic())
+                if wait:
+                    time.sleep(wait)
+                type(self)._next_request_at = time.monotonic() + self.request_delay
+                response = super().get(url, **kwargs)
+                if response.status_code != 429:
+                    return response
+
+                delay = max(
+                    self.cooldown * (2**retry),
+                    _retry_after_seconds(response.headers.get("Retry-After")),
+                )
+                response.close()
+                type(self)._next_request_at = max(
+                    type(self)._next_request_at, time.monotonic() + delay
+                )
+                if retry == self.max_retries:
+                    raise RateLimitError(
+                        f"arXiv API returned HTTP 429 after {retry} retries for {url}"
+                    )
+                logger.warning("arXiv API returned HTTP 429; retrying page in %.1f seconds", delay)
+
+        raise AssertionError("Unreachable rate-limit retry state")
+
+
 class ArxivFetcher:
     """
     Fetches papers from ArXiv by category and date range.
@@ -68,6 +128,7 @@ class ArxivFetcher:
     Attributes:
         request_delay: Delay between API requests in seconds.
         max_retries: Maximum number of retry attempts for failed requests.
+        retry_delay: Delay between other failed requests in seconds.
     """
 
     def __init__(
@@ -75,6 +136,7 @@ class ArxivFetcher:
         request_delay: float = 3.0,
         max_retries: int = 3,
         retry_delay: float = 5.0,
+        rate_limit_retry_delay: float = 30.0,
     ) -> None:
         """
         Initialize the ArxivFetcher.
@@ -84,14 +146,24 @@ class ArxivFetcher:
                           ArXiv recommends at least 3 seconds.
             max_retries: Maximum number of retry attempts for failed requests.
             retry_delay: Delay between retry attempts (seconds).
+            rate_limit_retry_delay: Initial cooldown after an API HTTP 429.
 
         Returns:
             None: The new fetcher stores normalized rate-limit settings.
         """
         self.request_delay = max(request_delay, 3.0)  # Minimum 3 seconds per ArXiv guidelines
-        self.max_retries = max_retries
+        self.max_retries = max(0, max_retries)
         self.retry_delay = retry_delay
         self._last_request_time: Optional[float] = None
+        self._client = arxiv.Client(
+            page_size=500,
+            delay_seconds=0,
+            num_retries=self.max_retries,
+        )
+        # arxiv.py 2.1.0 sends every result page through this session.
+        self._client._session = _RateLimitedArxivSession(
+            self.request_delay, self.max_retries, max(0.0, rate_limit_retry_delay)
+        )
 
     def _wait_for_rate_limit(self) -> None:
         """Pause as needed to keep requests within the configured rate limit.
@@ -196,8 +268,6 @@ class ArxivFetcher:
 
         while retries <= self.max_retries:
             try:
-                self._wait_for_rate_limit()
-
                 # Create search client with sort by submission date
                 search = arxiv.Search(
                     query=query,
@@ -206,15 +276,8 @@ class ArxivFetcher:
                     sort_order=arxiv.SortOrder.Descending,
                 )
 
-                # Create client with custom page size for efficiency
-                client = arxiv.Client(
-                    page_size=100,
-                    delay_seconds=self.request_delay,
-                    num_retries=self.max_retries,
-                )
-
                 # Fetch results
-                for result in client.results(search):
+                for result in self._client.results(search):
                     try:
                         paper = self.parse_paper_metadata(result)
 
@@ -234,6 +297,9 @@ class ArxivFetcher:
                 # This often indicates we've reached the end of results
                 break
 
+            except RateLimitError:
+                raise
+
             except arxiv.HTTPError as e:
                 retries += 1
                 if retries > self.max_retries:
@@ -245,7 +311,7 @@ class ArxivFetcher:
                 logger.warning(
                     f"HTTP error fetching category '{category}' (attempt {retries}/{self.max_retries}): {e}"
                 )
-                time.sleep(self.retry_delay * retries)  # Exponential backoff
+                time.sleep(self.retry_delay * retries)
 
             except Exception as e:
                 retries += 1
@@ -280,6 +346,7 @@ class ArxivFetcher:
             List of unique Paper objects across all categories.
 
         Raises:
+            RateLimitError: If arXiv keeps returning HTTP 429 after retries.
             Exception: If an unexpected error escapes a category fetch.
         """
         all_papers: List[Paper] = []
@@ -300,6 +367,8 @@ class ArxivFetcher:
                         seen_ids.add(paper.arxiv_id)
                         all_papers.append(paper)
 
+            except RateLimitError:
+                raise
             except ArxivFetcherError as e:
                 logger.error(f"Failed to fetch category '{category}': {e}")
                 # Continue with other categories

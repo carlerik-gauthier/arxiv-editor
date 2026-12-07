@@ -83,8 +83,15 @@ date range, so a repeated request safely reuses the same data.
 
 ## Reliability and limits
 
-- arXiv requests are rate limited and retried. Source extraction falls back to
-  PDF text extraction when an e-print source is unavailable.
+- arXiv API requests use one connection at a time and are spaced at least three
+  seconds apart across fetchers in one process. A 429 retries the same page up
+  to three times, honoring `Retry-After` or using a 30-second exponential
+  cooldown. After exhausted retries, the specialist waits through the cooldown
+  before trying the next category. A partial CSV is cached under only the
+  categories fetched successfully. Separate processes or machines need shared
+  coordination.
+- Source extraction falls back to PDF text extraction when an e-print source is
+  unavailable.
 - Tool responses preserve failures instead of fabricating papers or results.
 - A one-pager is capped at five topics. Each specialist is constrained to its
   configured arXiv categories.

@@ -15,7 +15,7 @@ from agents import Agent, Runner, function_tool, trace
 from agents.tool import FunctionTool
 from openai import OpenAI
 
-from src.arxiv_fetcher import ArxivFetcher
+from src.arxiv_fetcher import ArxivFetcher, RateLimitError
 from src.data_object import Paper
 from src.topic_finder import compute_topics
 
@@ -245,31 +245,55 @@ def fetch_papers(
 
     Returns:
         Dict[str, Any]: Success or recoverable failure payload with selected
-        categories, row count, reason, and CSV path.
+        categories, row count, reason, and CSV path. A partial success lists
+        fetched and rate-limited categories separately.
 
     Raises:
         ValueError: If an explicitly supplied date is not in ISO 8601 format.
-        Exception: If the arXiv client fails while fetching a category.
+        Exception: If the arXiv client fails for a reason other than throttling.
     """
     start = parse_iso_date(start_date)
     end = parse_iso_date(end_date) if end_date else datetime.now()
     selected = _select_categories(config, categories)
     fetcher = ArxivFetcher()
     papers: List[Paper] = []
+    fetched_categories: List[str] = []
+    rate_limited_categories: List[str] = []
     for category in selected:
-        papers.extend(fetcher.fetch_by_category(category, start, end, max_results))
+        try:
+            papers.extend(fetcher.fetch_by_category(category, start, end, max_results))
+            fetched_categories.append(category)
+        except RateLimitError:
+            # The fetcher's shared API session applies the cooldown before the
+            # next category request, including an exhausted 429 response.
+            rate_limited_categories.append(category)
 
-    unique_papers = {paper.arxiv_id: paper for paper in papers}
-    if len(unique_papers) < min_threshold:
+    if not fetched_categories:
         return {
             "status": "failure",
-            "reason": f"Not enough papers fetched to proceed: {len(unique_papers)} < threshold {min_threshold}.",
+            "reason": "arXiv rate limited every requested category after retries.",
             "categories": selected,
+            "rate_limited_categories": rate_limited_categories,
             "rows_saved": 0,
             "csv_path": None,
         }
 
-    output_path = _paper_csv_path(config, selected, start.date().isoformat(), end.date().isoformat())
+    unique_papers = {paper.arxiv_id: paper for paper in papers}
+    if len(unique_papers) < min_threshold:
+        reason = f"Not enough papers fetched to proceed: {len(unique_papers)} < threshold {min_threshold}."
+        if rate_limited_categories:
+            reason += f" Rate limited categories: {', '.join(rate_limited_categories)}."
+        return {
+            "status": "failure",
+            "reason": reason,
+            "categories": selected,
+            "rate_limited_categories": rate_limited_categories,
+            "rows_saved": 0,
+            "csv_path": None,
+        }
+
+    # Keep a partial result out of the cache entry for the full category set.
+    output_path = _paper_csv_path(config, fetched_categories, start.date().isoformat(), end.date().isoformat())
     try:
         save_papers_to_csv(list(unique_papers.values()), output_path)
     except OSError as exc:
@@ -280,10 +304,15 @@ def fetch_papers(
             "rows_saved": 0,
             "csv_path": str(output_path),
         }
+    reason = f"Successfully fetched and saved {len(unique_papers)} papers to CSV."
+    if rate_limited_categories:
+        reason += f" Rate limited categories: {', '.join(rate_limited_categories)}."
     return {
         "status": "success",
-        "reason": f"Successfully fetched and saved {len(unique_papers)} papers to CSV.",
+        "reason": reason,
         "categories": selected,
+        "fetched_categories": fetched_categories,
+        "rate_limited_categories": rate_limited_categories,
         "rows_saved": len(unique_papers),
         "csv_path": str(output_path),
     }
